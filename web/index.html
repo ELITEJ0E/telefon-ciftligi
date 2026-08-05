@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>📱 PhoneFarm — Telefon Çiftliği</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <!-- Üst Çubuk -->
+    <header class="top-bar">
+        <div class="logo">📱 <strong>PhoneFarm</strong> <span class="version">v2.0</span></div>
+        <div class="status-bar">
+            <span id="connectionStatus">⏳ Bağlanıyor...</span>
+            <span id="deviceCount">📱 0 cihaz</span>
+            <span id="onlineCount">🟢 0 online</span>
+            <span id="clock">--:--:--</span>
+        </div>
+        <div class="actions">
+            <button onclick="refreshDevices()" class="btn btn-sm">🔄 Tara</button>
+            <button onclick="toggleMonitoring()" class="btn btn-sm" id="monitorBtn">▶️ İzle</button>
+        </div>
+    </header>
+
+    <!-- Ana İçerik -->
+    <main>
+        <!-- Sol Panel — Cihaz Listesi -->
+        <aside class="sidebar">
+            <h3>📱 Cihazlar</h3>
+            <div id="deviceList" class="device-list">
+                <div class="empty-state">🔍 Cihaz taranıyor...</div>
+            </div>
+
+            <!-- Toplu İşlemler -->
+            <div class="batch-section">
+                <h3>⚡ Toplu İşlemler</h3>
+                <div class="batch-controls">
+                    <select id="batchAction" class="input">
+                        <option value="">-- İşlem Seç --</option>
+                        <optgroup label="Uygulama">
+                            <option value="youtube">▶ YouTube Aç</option>
+                            <option value="instagram">▶ Instagram Aç</option>
+                            <option value="whatsapp">▶ WhatsApp Aç</option>
+                        </optgroup>
+                        <optgroup label="Sistem">
+                            <option value="reboot">🔄 Yeniden Başlat</option>
+                            <option value="screenshot">📸 Ekran Görüntüsü</option>
+                            <option value="shell">💻 Shell Komutu</option>
+                        </optgroup>
+                    </select>
+                    <input type="text" id="batchShellCmd" class="input" placeholder="Shell komutu..." style="display:none">
+                    <button onclick="runBatch()" class="btn btn-primary">🚀 Çalıştır</button>
+                </div>
+            </div>
+        </aside>
+
+        <!-- Orta Panel — Detay / İçerik -->
+        <section class="content">
+            <!-- Detay Kartı -->
+            <div id="detailPanel" class="detail-panel">
+                <div class="empty-state">👈 Bir cihaz seçin</div>
+            </div>
+        </section>
+
+        <!-- Sağ Panel — Hızlı İşlemler & Log -->
+        <aside class="right-panel">
+            <!-- APK Yükleme -->
+            <div class="card">
+                <h3>📦 APK Yönetimi</h3>
+                <input type="file" id="apkFile" accept=".apk" class="input">
+                <button onclick="uploadAPK()" class="btn btn-primary">📤 Yükle</button>
+                <div id="apkList" class="apk-list"></div>
+            </div>
+
+            <!-- Ayna Modu -->
+            <div class="card mirror-panel">
+                <h3>🪞 Ayna Modu <span id="mirrorBadge" class="badge-off">KAPALI</span></h3>
+                <div class="mirror-controls">
+                    <button onclick="toggleMirror()" class="btn btn-primary" id="mirrorToggleBtn">🔴 Başlat</button>
+                    <span id="mirrorInfo" style="font-size:11px;color:var(--text-dim)"></span>
+                </div>
+                <div class="quick-grid" id="mirrorActions" style="display:none">
+                    <button onclick="mirrorAction('tap-center')" class="btn">👆 Orta</button>
+                    <button onclick="mirrorAction('home')" class="btn">🏠</button>
+                    <button onclick="mirrorAction('back')" class="btn">⬅️</button>
+                    <button onclick="mirrorAction('swipe-up')" class="btn">👆 Kaydır</button>
+                    <button onclick="mirrorAction('swipe-down')" class="btn">👇 Kaydır</button>
+                    <button onclick="mirrorAction('enter')" class="btn">↵</button>
+                </div>
+            </div>
+
+            <!-- YouTube Otonom -->
+            <div class="card">
+                <h3>🎬 YouTube Çiftliği</h3>
+                <input type="text" id="ytQuery" class="input" placeholder="Aranacak video/kanal...">
+                <div style="display:flex;gap:6px;margin-top:6px">
+                    <input type="number" id="ytWatch" class="input" value="45" min="10" max="300" style="width:60px" title="Saniye">
+                    <button onclick="ytEngage()" class="btn btn-primary" style="flex:1">🚀 Etkileşim</button>
+                </div>
+                <div style="margin-top:6px;display:flex;gap:4px">
+                    <label style="font-size:11px;display:flex;align-items:center;gap:2px">
+                        <input type="checkbox" id="ytLike" checked> 👍
+                    </label>
+                    <input type="text" id="ytComment" class="input" placeholder="Yorum (opsiyonel)" style="flex:1;font-size:11px;padding:4px 8px">
+                </div>
+                <div id="ytStatus" style="font-size:11px;color:var(--text-dim);margin-top:4px"></div>
+            </div>
+
+            <!-- Toplu İşlemler -->
+            <div class="card">
+                <h3>⚡ Toplu İşlemler</h3>
+
+                <div style="font-size:12px;color:var(--text-dim);margin:4px 0">🎬 YouTube Kanal:</div>
+                <div style="display:flex;gap:6px">
+                    <input type="text" id="batchYtUrl" class="input" placeholder="Kanal URL..." style="flex:1">
+                    <input type="number" id="batchYtWatch" class="input" value="30" min="10" max="300" style="width:55px" title="İzleme saniyesi">
+                </div>
+                <button onclick="runBatchYt()" class="btn btn-primary" style="width:100%;margin-top:6px">▶ Tüm Cihazlarda Kanal İzle</button>
+
+                <div style="font-size:12px;color:var(--text-dim);margin:10px 0 4px">📸 Instagram Profil:</div>
+                <div style="display:flex;gap:6px">
+                    <input type="text" id="batchIgUrl" class="input" placeholder="Profil URL..." style="flex:1">
+                    <input type="number" id="batchIgWatch" class="input" value="20" min="5" max="120" style="width:55px" title="İzleme saniyesi">
+                </div>
+                <button onclick="runBatchIg()" class="btn btn-primary" style="width:100%;margin-top:6px">▶ Tüm Cihazlarda Profili Ziyaret Et</button>
+
+                <div style="font-size:12px;color:var(--text-dim);margin:10px 0 4px">📦 Toplu APK:</div>
+                <div style="display:flex;gap:6px">
+                    <select id="batchApkSelect" class="input" style="flex:1">
+                        <option value="">-- APK Seç --</option>
+                    </select>
+                    <input type="text" id="batchApkPackage" class="input" placeholder="Paket adı (silme için)" style="flex:1">
+                </div>
+                <div style="display:flex;gap:6px;margin-top:6px">
+                    <button onclick="runBatchApkInstall()" class="btn" style="flex:1">📥 Tümüne Kur</button>
+                    <button onclick="runBatchApkUninstall()" class="btn btn-danger" style="flex:1">🗑 Tümünden Sil</button>
+                </div>
+                <div id="batchStatus" style="font-size:11px;color:var(--text-dim);margin-top:4px"></div>
+            </div>
+
+            <!-- Otonom Görevler -->
+            <div class="card">
+                <h3>⏰ Otonom Görevler <button onclick="loadSchedulerTasks()" class="btn btn-sm" style="float:right">🔄</button></h3>
+                <div style="display:flex;flex-direction:column;gap:6px">
+                    <select id="schedType" class="input">
+                        <option value="yt_channel">🎬 YouTube Kanal Ziyareti</option>
+                        <option value="ig_profile">📸 Instagram Profil Ziyareti</option>
+                        <option value="apk_install">📦 Toplu APK Kur</option>
+                        <option value="apk_uninstall">🗑 Toplu APK Sil</option>
+                        <option value="wa_message">💬 WhatsApp Mesaj</option>
+                    </select>
+                    <input type="text" id="schedName" class="input" placeholder="Görev adı (ör: Sabah kanal ziyareti)">
+                    <input type="text" id="schedTarget" class="input" placeholder="Kanal/profil URL, paket veya numara">
+                    <select id="schedGroup" class="input">
+                        <option value="">🌐 Tüm Online Cihazlar</option>
+                    </select>
+                    <div style="display:flex;gap:6px">
+                        <select id="schedMode" class="input" style="flex:1">
+                            <option value="interval">🔁 Aralıklı</option>
+                            <option value="daily">🕐 Belirli Saatler</option>
+                        </select>
+                        <input type="number" id="schedInterval" class="input" value="5" min="1" style="width:55px" title="Dakika">
+                    </div>
+                    <input type="text" id="schedTimes" class="input" placeholder="Saatler (örn: 09:00,14:00)" style="display:none">
+                    <button onclick="createSchedulerTask()" class="btn btn-primary">➕ Görev Oluştur</button>
+                </div>
+                <div id="schedList" class="task-log" style="margin-top:8px">
+                    <div class="empty-state">Görev yok</div>
+                </div>
+            </div>
+
+            <!-- Toplu WhatsApp -->
+            <div class="card">
+                <h3>💬 Toplu WhatsApp Mesaj</h3>
+                <div style="display:flex;flex-direction:column;gap:6px">
+                    <input type="text" id="waPhone" class="input" placeholder="Telefon no (905551234567)">
+                    <textarea id="waMessage" class="input" rows="2" placeholder="Mesaj metni..."></textarea>
+                    <button onclick="runBatchWhatsApp()" class="btn btn-primary">💬 Tüm Cihazlara Gönder</button>
+                    <div id="waStatus" style="font-size:11px;color:var(--text-dim)"></div>
+                </div>
+            </div>
+
+            <!-- Kazanç Hesaplayıcı -->
+            <div class="card">
+                <h3>💰 Kazanç Hesaplayıcı <button onclick="loadEarnings()" class="btn btn-sm" style="float:right">🔄</button></h3>
+                <div style="display:flex;gap:6px;margin-bottom:6px">
+                    <input type="number" id="earnDays" class="input" value="30" min="1" style="width:70px" title="Gün">
+                    <a href="/api/export/earnings.csv" class="btn" style="flex:1;justify-content:center;text-decoration:none">📥 CSV</a>
+                </div>
+                <div id="earnRates" style="font-size:11px;margin-bottom:8px"></div>
+                <div id="earnSummary" style="font-size:11px">
+                    <div class="empty-state">Yükleniyor...</div>
+                </div>
+            </div>
+
+            <!-- Görev İstatistikleri -->
+            <div class="card">
+                <h3>📈 Görev İstatistikleri <button onclick="loadStats()" class="btn btn-sm" style="float:right">🔄</button></h3>
+                <div id="statsChart" style="width:100%;margin-bottom:6px"></div>
+                <div id="statsSummary" style="font-size:11px"></div>
+            </div>
+
+            <!-- Cihaz Sağlık -->
+            <div class="card">
+                <h3>🩺 Cihaz Sağlığı <button onclick="loadHealthAlerts()" class="btn btn-sm" style="float:right">🔄</button></h3>
+                <div id="healthAlerts" style="font-size:11px">
+                    <div class="empty-state">Yükleniyor...</div>
+                </div>
+            </div>
+
+            <!-- Ayarlar -->
+            <div class="card">
+                <h3>⚙️ Ayarlar</h3>
+                <div style="font-size:12px;color:var(--text-dim);margin-bottom:4px">🛡 Anti-ban gecikmesi (sn)</div>
+                <div style="display:flex;gap:6px;margin-bottom:8px">
+                    <input type="number" id="abMin" class="input" value="2" min="0" style="width:70px" title="Min saniye">
+                    <input type="number" id="abMax" class="input" value="8" min="0" style="width:70px" title="Max saniye">
+                    <button onclick="saveAntiBan()" class="btn btn-sm" style="flex:1">💾 Kaydet</button>
+                </div>
+                <div style="font-size:12px;color:var(--text-dim);margin-bottom:4px">🌡 Sağlık eşikleri</div>
+                <div style="display:flex;gap:6px;margin-bottom:8px">
+                    <input type="number" id="htTemp" class="input" value="45" min="30" style="width:70px" title="Sıcaklık °C">
+                    <input type="number" id="htBatt" class="input" value="20" min="5" style="width:70px" title="Pil %">
+                    <button onclick="saveHealth()" class="btn btn-sm" style="flex:1">💾 Kaydet</button>
+                </div>
+                <div style="font-size:12px;color:var(--text-dim);margin-bottom:4px">🤖 Telegram</div>
+                <input type="text" id="tgToken" class="input" placeholder="Bot token" style="margin-bottom:4px">
+                <input type="text" id="tgChat" class="input" placeholder="Chat ID" style="margin-bottom:4px">
+                <div style="display:flex;gap:6px">
+                    <button onclick="saveTelegram()" class="btn btn-sm" style="flex:1">💾 Kaydet</button>
+                    <button onclick="testTelegram()" class="btn btn-sm" style="flex:1">📨 Test</button>
+                </div>
+                <div id="settingsStatus" style="font-size:11px;color:var(--text-dim);margin-top:4px"></div>
+            </div>
+
+            <!-- Rapor Export -->
+            <div class="card">
+                <h3>📤 Rapor Dışa Aktar</h3>
+                <div style="display:flex;flex-direction:column;gap:6px">
+                    <a href="/api/export/tasks.csv" class="btn" style="justify-content:center;text-decoration:none">📋 Görev Logları (CSV)</a>
+                    <a href="/api/export/sessions.csv" class="btn" style="justify-content:center;text-decoration:none">🧪 Seans/Ödeme (CSV)</a>
+                    <a href="/api/export/earnings.csv" class="btn" style="justify-content:center;text-decoration:none">💰 Kazanç (CSV)</a>
+                </div>
+            </div>
+
+            <!-- Cihaz Grupları -->
+            <div class="card">
+                <h3>👥 Cihaz Grupları <button onclick="loadGroups()" class="btn btn-sm" style="float:right">🔄</button></h3>
+                <div style="display:flex;gap:6px;margin-bottom:6px">
+                    <input type="text" id="groupName" class="input" placeholder="Grup adı" style="flex:1">
+                    <button onclick="createGroup()" class="btn btn-sm">➕</button>
+                </div>
+                <div id="groupList" style="font-size:11px">
+                    <div class="empty-state">Grup yok</div>
+                </div>
+            </div>
+
+            <!-- Çoklu Hesap -->
+            <div class="card">
+                <h3>👤 Çoklu Hesap <button onclick="loadAccounts()" class="btn btn-sm" style="float:right">🔄</button></h3>
+                <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:6px">
+                    <select id="accPlatform" class="input">
+                        <option value="youtube">🎬 YouTube</option>
+                        <option value="instagram">📸 Instagram</option>
+                        <option value="whatsapp">💬 WhatsApp</option>
+                        <option value="other">🌐 Diğer</option>
+                    </select>
+                    <input type="text" id="accUsername" class="input" placeholder="Kullanıcı adı">
+                    <input type="text" id="accPassword" class="input" placeholder="Şifre">
+                    <input type="text" id="accSerial" class="input" placeholder="Cihaz seri no (opsiyonel)">
+                    <button onclick="createAccount()" class="btn btn-sm">➕ Hesap Ekle</button>
+                </div>
+                <div id="accountList" style="font-size:11px">
+                    <div class="empty-state">Hesap yok</div>
+                </div>
+            </div>
+
+            <!-- Proxy Yönetimi -->
+            <div class="card">
+                <h3>🌐 Proxy Yönetimi <button onclick="loadProxies()" class="btn btn-sm" style="float:right">🔄</button></h3>
+                <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:6px">
+                    <div style="display:flex;gap:6px">
+                        <input type="text" id="proxyIp" class="input" placeholder="IP" style="flex:1">
+                        <input type="number" id="proxyPort" class="input" placeholder="Port" style="width:70px">
+                    </div>
+                    <input type="text" id="proxyUser" class="input" placeholder="Kullanıcı (opsiyonel)">
+                    <input type="text" id="proxyPass" class="input" placeholder="Şifre (opsiyonel)">
+                    <input type="text" id="proxySerial" class="input" placeholder="Atanacak cihaz seri no">
+                    <button onclick="createProxy()" class="btn btn-sm">➕ Proxy Ekle</button>
+                </div>
+                <div id="proxyList" style="font-size:11px">
+                    <div class="empty-state">Proxy yok</div>
+                </div>
+            </div>
+
+            <!-- Test Seans Yönetimi -->
+            <div class="card">
+                <h3>🧪 Yeni Test Seansı</h3>
+                <div class="batch-controls">
+                    <input type="text" id="tsCustomer" class="input" placeholder="Müşteri adı / e-posta">
+                    <div style="font-size:12px;color:var(--text-dim);margin:4px 0">APK'lar:</div>
+                    <div id="tsApkList" class="apk-list">
+                        <div class="apk-item" data-idx="0">
+                            <div style="flex:1;display:flex;flex-direction:column;gap:4px">
+                                <input type="text" class="input ts-apk-pkg" placeholder="Paket adı (com.example.app)" style="font-size:11px;padding:4px 8px">
+                                <input type="text" class="input ts-apk-name" placeholder="Uygulama adı" style="font-size:11px;padding:4px 8px">
+                                <input type="text" class="input ts-apk-url" placeholder="Play Store test linki (opsiyonel)" style="font-size:11px;padding:4px 8px">
+                            </div>
+                            <button class="btn btn-sm btn-danger" onclick="removeApkRow(this)" style="margin-left:4px">✕</button>
+                        </div>
+                    </div>
+                    <button onclick="addApkRow()" class="btn btn-sm" style="width:100%">+ APK Ekle</button>
+                    <div style="display:flex;gap:6px;margin-top:6px">
+                        <input type="number" id="tsPhoneCount" class="input" value="1" min="1" max="12" style="width:60px" title="Cihaz adedi">
+                        <button onclick="createTestSession()" class="btn btn-primary" style="flex:1">🧪 Seans Oluştur</button>
+                    </div>
+                </div>
+                <div id="tsStatus" style="font-size:11px;color:var(--text-dim);margin-top:4px"></div>
+            </div>
+
+            <!-- Müşteri Özeti -->
+            <div class="card">
+                <h3>📊 Müşteri Özeti <button onclick="loadCustomerSummary()" class="btn btn-sm" style="float:right">🔄</button></h3>
+                <div id="customerSummary" style="font-size:11px">
+                    <div class="empty-state">Yükleniyor...</div>
+                </div>
+            </div>
+
+            <!-- Aktif Seanslar -->
+            <div class="card">
+                <h3>
+                    📋 Seanslar
+                    <select id="sessionFilter" onchange="loadSessions()" style="float:right;font-size:11px;padding:2px 6px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px">
+                        <option value="">Tümü</option>
+                        <option value="created">Oluşturuldu</option>
+                        <option value="running">Çalışıyor</option>
+                        <option value="completed">Tamamlandı</option>
+                        <option value="cancelled">İptal</option>
+                    </select>
+                </h3>
+                <div id="sessionList" class="task-log">
+                    <div class="empty-state">Seans yok</div>
+                </div>
+            </div>
+
+            <!-- Son Görevler -->
+            <div class="card">
+                <h3>📋 Son İşlemler</h3>
+                <div id="taskLog" class="task-log">
+                    <div class="empty-state">Henüz işlem yok</div>
+                </div>
+            </div>
+        </aside>
+    </main>
+
+    <!-- Toast Bildirimleri -->
+    <div id="toastContainer" class="toast-container"></div>
+
+    <script src="/static/app.js"></script>
+</body>
+</html>

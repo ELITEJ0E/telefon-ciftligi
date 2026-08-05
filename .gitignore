@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+dist/
+build/
+
+# Database
+*.db
+*.db-shm
+*.db-wal
+
+# Screenshots & Logs
+screenshots/
+logs/
+test_reports/
+*.log
+server.log
+server_err.log
+
+# APK storage (kullanıcı test dosyaları)
+apk_storage/
+
+# Environment
+.env
+.venv/
+venv/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
