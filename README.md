@@ -69,8 +69,8 @@ PhoneFarm/
 ## 🚀 Installation
 
 ```bash
-git clone https://github.com/<your-user>/PhoneFarm.git
-cd PhoneFarm
+git clone https://github.com/itaki33-bjk/telefon-ciftligi.git
+cd telefon-ciftligi
 python -m venv venv
 venv\Scripts\activate        # Windows
 # source venv/bin/activate   # Linux/macOS
