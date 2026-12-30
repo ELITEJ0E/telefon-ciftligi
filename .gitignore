@@ -20,7 +20,7 @@ test_reports/
 server.log
 server_err.log
 
-# APK storage (kullanıcı test dosyaları)
+# APK storage
 apk_storage/
 
 # Environment

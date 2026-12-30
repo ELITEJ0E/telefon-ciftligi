@@ -1,4 +1,5 @@
-fastapi>=0.100.0
-uvicorn>=0.23.0
-uiautomator2>=3.0.0
-Pillow>=10.0.0
+fastapi>=0.110
+uvicorn>=0.23
+python-multipart>=0.0.9
+Pillow>=10.0
+adbutils>=2.0

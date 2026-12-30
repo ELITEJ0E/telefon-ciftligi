@@ -1,54 +1,62 @@
-"""
-PhoneFarm Configuration
-"""
+"""PhoneFarm settings. Every value can be overridden with an environment variable."""
 import os
+import shutil
 from pathlib import Path
 
-# Base paths
 BASE_DIR = Path(__file__).resolve().parent.parent
-ADB_PATH = os.environ.get("ADB_PATH", "adb")
-SCRCPY_PATH = os.environ.get("SCRCPY_PATH", "scrcpy")
+DATA_DIR = Path(os.environ.get("PHONEFARM_DATA", BASE_DIR))
+WEB_DIR = BASE_DIR / "web"
 
-# Directory structure
-SCREENSHOTS_DIR = BASE_DIR / "screenshots"
-LOGS_DIR = BASE_DIR / "logs"
-DATABASE_PATH = BASE_DIR / "database" / "phonefarm.db"
-APK_DIR = BASE_DIR / "apk_storage"
+SCREENSHOTS_DIR = DATA_DIR / "screenshots"
+APK_DIR = DATA_DIR / "apk_storage"
+DATABASE_PATH = DATA_DIR / "database" / "phonefarm.db"
 
-# Server settings
-HOST = "0.0.0.0"
-PORT = 8765
+# 127.0.0.1 means only this computer can open the dashboard. There is no login,
+# so anyone who can reach it controls every connected phone.
+HOST = os.environ.get("PHONEFARM_HOST", "127.0.0.1")
+PORT = int(os.environ.get("PHONEFARM_PORT", "8765"))
 
-# Ensure directories exist
-for d in [SCREENSHOTS_DIR, LOGS_DIR, DATABASE_PATH.parent, APK_DIR]:
-    d.mkdir(parents=True, exist_ok=True)
+ADB_TIMEOUT = 15          # seconds
+POLL_INTERVAL = 3         # seconds between checks for connected phones
+DETAILS_INTERVAL = 30     # seconds between battery/storage refreshes
+MAX_PARALLEL_PHONES = 16
 
-# ADB settings
-ADB_TIMEOUT = 15  # seconds
-DEVICE_POLL_INTERVAL = 3  # seconds for live monitoring
 
-# Logging
-LOG_LEVEL = "INFO"
+def find_adb() -> str | None:
+    """Locate adb: ADB_PATH, then PATH, then Android Studio, then the pip copy."""
+    override = os.environ.get("ADB_PATH")
+    if override:
+        return shutil.which(override)
+    on_path = shutil.which("adb")
+    if on_path:
+        return on_path
 
-# ─── Kazanç Hesaplayıcı (TL cinsinden varsayılan tarifeler) ──
-EARNINGS_RATES = {
-    "watch_per_min": 0.10,      # 1 dk izlenme başına TL
-    "like": 0.05,               # beğeni başına TL
-    "apk_install": 1.00,        # APK kurulumu başına TL
-    "youtube_video": 0.30,      # YouTube video tamamlaması başına TL
-}
+    exe = "adb.exe" if os.name == "nt" else "adb"
+    sdk_roots = [
+        os.environ.get("ANDROID_HOME"),
+        os.environ.get("ANDROID_SDK_ROOT"),
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Android" / "Sdk",
+        Path.home() / "Library" / "Android" / "sdk",
+        Path.home() / "Android" / "Sdk",
+    ]
+    for root in filter(None, sdk_roots):
+        candidate = Path(root) / "platform-tools" / exe
+        if candidate.is_file():
+            return str(candidate)
 
-# ─── Anti-Ban Gecikmesi (saniye) ─────────────────────────────
-ANTIBAN_MIN_DELAY = 2
-ANTIBAN_MAX_DELAY = 8
+    try:
+        import adbutils
+        bundled = Path(adbutils.__file__).parent / "binaries" / exe
+        if bundled.is_file():
+            return str(bundled)
+    except ImportError:
+        pass
+    return None
 
-# ─── Cihaz Sağlık Uyarıları ──────────────────────────────────
-HEALTH_TEMP_LIMIT_C = 45.0      # °C aşınca uyarı
-HEALTH_BATTERY_LOW = 20         # % altına düşünce uyarı
-HEALTH_BATTERY_OVERHEAT_TEMP = 40.0
-HEALTH_CHECK_INTERVAL = 60      # saniye
 
-# ─── Telegram Bot ────────────────────────────────────────────
-TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
-TELEGRAM_POLL_INTERVAL = 2      # saniye
+ADB_PATH = find_adb()
+
+
+def ensure_folders() -> None:
+    for folder in (SCREENSHOTS_DIR, APK_DIR, DATABASE_PATH.parent):
+        folder.mkdir(parents=True, exist_ok=True)

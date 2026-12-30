@@ -1,78 +1,70 @@
-"""
-PhoneFarm — Android Telefon Çiftliği Yönetim Sistemi
-Ders 1-10: Tam teşekküllü telefon yönetim platformu.
+"""PhoneFarm: control and automate your own Android phones from one dashboard.
 
-Kullanım:
-    python main.py              # Web panel + API sunucusu
-    python main.py --scan       # Sadece cihaz taraması yap
-    python main.py --shell CMD  # Tüm cihazlarda komut çalıştır
+    python main.py              start the dashboard
+    python main.py --check      check the setup and list connected phones
 """
-import sys
 import argparse
+import logging
+import socket
+import sys
+import threading
+import webbrowser
 
-# Terminal emoji/unicode desteği
-if sys.version_info >= (3, 7) and hasattr(sys.stdout, 'reconfigure'):
+import config.settings as cfg
+
+
+def check() -> int:
+    """Print what works and what does not."""
+    from adb.adb_manager import ADBManager, AdbError
+    print(f"ADB: {cfg.ADB_PATH or 'NOT FOUND'}")
     try:
-        sys.stdout.reconfigure(encoding='utf-8')
-    except Exception:
-        pass
-from adb.adb_manager import ADBManager
-from phones.phone_manager import PhoneManager
-from database.db import Database
-from api.routes import main as start_server
+        devices = ADBManager().list_devices()
+    except AdbError as e:
+        print(f"Problem: {e}")
+        return 1
+    if not devices:
+        print("No phones found. Plug one in with a data cable and turn on USB debugging.")
+    hints = {"device": "ready", "unauthorized": "unlock the phone and tap Allow on the USB debugging message"}
+    for d in devices:
+        print(f"  {d['serial']}  {d['model']}  {hints.get(d['state'], d['state'])}")
+    return 0
 
 
-def main():
-    parser = argparse.ArgumentParser(description="PhoneFarm - Android Telefon Çiftliği")
-    parser.add_argument("--scan", action="store_true", help="Cihazları tara ve listele")
-    parser.add_argument("--shell", type=str, help="Tüm cihazlarda shell komutu çalıştır")
-    parser.add_argument("--device", "-s", type=str, help="Hedef cihaz seri numarası")
-    parser.add_argument("--port", "-p", type=int, default=8765, help="Web sunucu portu")
-    parser.add_argument("--host", type=str, default="0.0.0.0", help="Web sunucu host")
-    parser.add_argument("--init-db", action="store_true", help="Veritabanını sıfırla")
+def port_in_use(port: int) -> bool:
+    with socket.socket() as s:
+        s.settimeout(0.5)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace")
+    parser = argparse.ArgumentParser(description="Control and automate your Android phones.")
+    parser.add_argument("--check", action="store_true", help="check the setup and list connected phones")
+    parser.add_argument("--port", type=int, default=cfg.PORT)
+    parser.add_argument("--host", default=cfg.HOST,
+                        help="0.0.0.0 lets other computers in. There is no password, so be careful.")
+    parser.add_argument("--no-browser", action="store_true", help="do not open the dashboard automatically")
     args = parser.parse_args()
 
-    if args.init_db:
-        db = Database()
-        print("✅ Veritabanı sıfırlandı:", db.db_path)
-        return
+    if args.check:
+        return check()
 
-    if args.scan:
-        adb = ADBManager()
-        pm = PhoneManager(adb)
-        devices = pm.refresh_all()
-        print(f"\n📱 Bağlı Cihazlar: {len(devices)}")
-        print("=" * 60)
-        for d in devices:
-            icon = "🟢" if d.get("online") else "🔴"
-            print(f"  {icon} {d['serial']}")
-            print(f"     Model:    {d.get('model', '?')}")
-            print(f"     Android:  {d.get('android_version', '?')}")
-            print(f"     Batarya:  %{d.get('battery_level', '?')}")
-            print(f"     Ekran:    {d.get('screen_size', '?')}")
-            print(f"     RAM:      {d.get('total_ram', '?')}")
-            print(f"     Depolama: {d.get('storage_free', '?')} boş / {d.get('storage_total', '?')}")
-            print()
-        return
+    if port_in_use(args.port):
+        print(f"Port {args.port} is already in use. PhoneFarm is probably already running.\n"
+              f"Close its window (or press Ctrl+C there) and try again, or use: python main.py --port {args.port + 1}")
+        return 1
 
-    if args.shell:
-        adb = ADBManager()
-        pm = PhoneManager(adb)
-        serials = [args.device] if args.device else pm.get_online_serials()
-        for s in serials:
-            result = adb.shell(args.shell, s)
-            print(f"\n── {s} ──")
-            print(result["output"])
-        return
-
-    # Varsayılan: Sunucuyu başlat
-    import config.settings as cfg
-    if args.port:
-        cfg.PORT = args.port
-    if args.host:
-        cfg.HOST = args.host
-    start_server()
+    import uvicorn
+    from api.routes import create_app
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    url = f"http://localhost:{args.port}"
+    print(f"\n  PhoneFarm is running at {url}\n  Keep this window open. Press Ctrl+C to stop.\n")
+    if not args.no_browser:
+        threading.Timer(1.5, webbrowser.open, [url]).start()
+    uvicorn.run(create_app(args.host), host=args.host, port=args.port, log_level="warning")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

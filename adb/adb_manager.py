@@ -1,425 +1,276 @@
-"""
-ADB Manager — tüm ADB işlemleri için merkezi sınıf.
-Ders 1-6: ADB komutları, dosya işlemleri, ekran görüntüsü, video, scrcpy.
-"""
+"""Thin wrapper around the adb command line tool."""
+import os
+import re
+import shlex
 import subprocess
-import json
 import time
-import hashlib
-from datetime import datetime
 from pathlib import Path
-from typing import Optional
+
 import config.settings as cfg
+
+KEYCODES = {
+    "home": 3, "back": 4, "recents": 187, "enter": 66, "delete": 67,
+    "wake": 224, "sleep": 223, "power": 26, "volume_up": 24, "volume_down": 25,
+}
+PACKAGE_RE = re.compile(r"^[A-Za-z][\w]*(\.[A-Za-z0-9_]+)+$")
+ADDRESS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]*(:\d{1,5})?$")
+
+
+class AdbError(Exception):
+    """An adb problem, worded so it can be shown to the user."""
 
 
 class ADBManager:
-    """Tüm ADB komutlarını yöneten sınıf."""
+    def __init__(self, path: str | None = None):
+        self.path = path or cfg.ADB_PATH
 
-    def __init__(self, adb_path: str = None):
-        self.adb = adb_path or cfg.ADB_PATH
+    # ─── Running commands ─────────────────────────────────────
 
-    # ─── Temel Komutlar ───────────────────────────────────────────
-
-    def _run(self, *args, timeout: int = None, device: str = None) -> tuple[str, int]:
-        """ADB komutu çalıştır, (stdout, returncode) döndür."""
-        cmd = [self.adb]
-        if device:
-            cmd += ["-s", device]
-        cmd += list(args)
+    def _exec(self, args: list[str], serial: str | None, timeout: float) -> subprocess.CompletedProcess:
+        if not self.path:
+            raise AdbError("ADB was not found on this computer. Install Android platform-tools, then restart PhoneFarm.")
+        cmd = [self.path] + (["-s", serial] if serial else []) + args
+        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True,
-                               timeout=timeout or cfg.ADB_TIMEOUT)
-            return r.stdout.strip(), r.returncode
+            return subprocess.run(cmd, capture_output=True, timeout=timeout,
+                                  stdin=subprocess.DEVNULL, creationflags=flags)
         except subprocess.TimeoutExpired:
-            return "TIMEOUT", -1
-        except FileNotFoundError:
-            return "ADB_NOT_FOUND", -2
-
-    def _run_ok(self, *args, device: str = None) -> bool:
-        """Komut başarılı mı?"""
-        _, rc = self._run(*args, device=device)
-        return rc == 0
-
-    # ─── Cihaz Tarama (Ders 3) ────────────────────────────────────
-
-    def list_devices(self) -> list[dict]:
-        """Online cihazları tara, detaylı bilgi döndür."""
-        stdout, _ = self._run("devices", "-l")
-        devices = []
-        for line in stdout.split("\n")[1:]:  # ilk satır "List of devices attached"
-            if not line.strip():
-                continue
-            parts = line.split()
-            if len(parts) >= 2:
-                serial = parts[0]
-                state = parts[1]
-                info = {}
-                for p in parts[2:]:
-                    if ":" in p:
-                        k, v = p.split(":", 1)
-                        info[k] = v
-                devices.append({
-                    "serial": serial,
-                    "state": state,
-                    "model": info.get("model", "unknown"),
-                    "device": info.get("device", "unknown"),
-                    "transport_id": info.get("transport_id", ""),
-                })
-        return devices
-
-    def get_online_serials(self) -> list[str]:
-        """Online cihazların seri numaralarını döndür."""
-        return [d["serial"] for d in self.list_devices() if d["state"] == "device"]
-
-    # ─── Cihaz Bilgisi ────────────────────────────────────────────
-
-    def get_device_info(self, serial: str) -> dict:
-        """Tek bir cihazın tüm bilgilerini döndür."""
-        def prop(key):
-            out, _ = self._run("shell", "getprop", key, device=serial)
-            return out
-
-        def dumpsys(service, *filters):
-            cmd = ["shell", "dumpsys", service]
-            cmd.extend(filters)
-            out, _ = self._run(*cmd, device=serial)
-            return out
-
-        info = {
-            "serial": serial,
-            "model": prop("ro.product.model"),
-            "manufacturer": prop("ro.product.manufacturer"),
-            "brand": prop("ro.product.brand"),
-            "android_version": prop("ro.build.version.release"),
-            "sdk": prop("ro.build.version.sdk"),
-            "build_fingerprint": prop("ro.build.fingerprint"),
-        }
-
-        # Batarya
-        battery = dumpsys("battery")
-        for line in battery.split("\n"):
-            line = line.strip()
-            if line.startswith("level:"):
-                info["battery_level"] = int(line.split(":")[1].strip())
-            if line.startswith("status:"):
-                info["battery_status"] = line.split(":")[1].strip()
-            if line.startswith("temperature:"):
-                temp = int(line.split(":")[1].strip())
-                info["battery_temp"] = f"{temp / 10:.1f}°C"
-            if line.startswith("health:"):
-                info["battery_health"] = line.split(":")[1].strip()
-
-        # RAM & Depolama
-        mem = dumpsys("meminfo")
-        for line in mem.split("\n"):
-            line = line.strip()
-            if "Total RAM:" in line:
-                info["total_ram"] = line.split(":")[1].strip().split(",")[0].strip()
-            if "Free RAM:" in line:
-                info["free_ram"] = line.split(":")[1].strip().split(",")[0].strip()
-
-        disk, _ = self._run("shell", "df", "-h", "/data", device=serial)
-        parts = disk.split()
-        if len(parts) >= 10:
-            info["storage_total"] = parts[6]
-            info["storage_used"] = parts[7]
-            info["storage_free"] = parts[8]
-
-        # Ekran
-        size, _ = self._run("shell", "wm", "size", device=serial)
-        info["screen_size"] = size.replace("Physical size: ", "").strip() if size else "unknown"
-
-        # Online durum
-        info["online"] = self.is_online(serial)
-
-        return info
-
-    def is_online(self, serial: str) -> bool:
-        """Cihaz online mı?"""
-        stdout, _ = self._run("devices")
-        for line in stdout.split("\n"):
-            if serial in line and "\tdevice" in line:
-                return True
-        return False
-
-    # ─── APK İşlemleri (Ders 2) ───────────────────────────────────
-
-    def install_apk(self, apk_path: str, serial: str = None) -> dict:
-        """APK yükle."""
-        if not Path(apk_path).exists():
-            return {"success": False, "error": f"APK bulunamadı: {apk_path}"}
-        out, rc = self._run("install", "-r", apk_path, device=serial, timeout=120)
-        return {"success": rc == 0, "output": out}
-
-    def install_apk_multi(self, apk_path: str, serials: list[str]) -> dict[str, dict]:
-        """Birden fazla cihaza APK yükle."""
-        results = {}
-        for serial in serials:
-            results[serial] = self.install_apk(apk_path, serial)
-        return results
-
-    def uninstall_pkg(self, package: str, serial: str = None) -> dict:
-        """Paket (APK) kaldır."""
-        out, rc = self._run("uninstall", package, device=serial)
-        return {"success": rc == 0, "output": out}
-
-    def list_packages(self, serial: str = None, filter_term: str = None) -> list[str]:
-        """Yüklü paketleri listele."""
-        stdout, _ = self._run("shell", "pm", "list", "packages", device=serial)
-        packages = [line.replace("package:", "").strip()
-                    for line in stdout.split("\n") if line.strip()]
-        if filter_term:
-            packages = [p for p in packages if filter_term.lower() in p.lower()]
-        return packages
-
-    def list_third_party_packages(self, serial: str = None) -> list[str]:
-        """Sadece 3. parti paketleri listele."""
-        stdout, _ = self._run("shell", "pm", "list", "packages", "-3", device=serial)
-        return [line.replace("package:", "").strip()
-                for line in stdout.split("\n") if line.strip()]
-
-    # ─── Dosya İşlemleri (Ders 2) ─────────────────────────────────
-
-    def push_file(self, local_path: str, remote_path: str, serial: str = None) -> dict:
-        """Telefona dosya gönder."""
-        out, rc = self._run("push", local_path, remote_path, device=serial)
-        return {"success": rc == 0, "output": out}
-
-    def pull_file(self, remote_path: str, local_path: str, serial: str = None) -> dict:
-        """Telefondan dosya çek."""
-        out, rc = self._run("pull", remote_path, local_path, device=serial)
-        return {"success": rc == 0, "output": out}
-
-    # ─── Ekran Görüntüsü (Ders 2) ─────────────────────────────────
-
-    def screenshot(self, serial: str, save_dir: str = None) -> dict:
-        """Ekran görüntüsü al, bilgisayara kaydet."""
-        save_dir = Path(save_dir or cfg.SCREENSHOTS_DIR)
-        save_dir.mkdir(parents=True, exist_ok=True)
-
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        remote_path = f"/sdcard/phonefarm_{ts}.png"
-        local_filename = f"{serial}_{ts}.png"
-        local_path = save_dir / local_filename
-
-        # Telefonda screencap
-        self._run("shell", "screencap", "-p", remote_path, device=serial)
-        time.sleep(0.5)
-        # Bilgisayara çek
-        out, rc = self._run("pull", remote_path, str(local_path), device=serial)
-        # Telefondakini sil
-        self._run("shell", "rm", remote_path, device=serial)
-
-        return {
-            "success": rc == 0 and local_path.exists(),
-            "path": str(local_path),
-            "filename": local_filename
-        }
-
-    def screenshot_all(self, serials: list[str]) -> dict[str, dict]:
-        """Tüm cihazlardan ekran görüntüsü al."""
-        return {s: self.screenshot(s) for s in serials}
-
-    # ─── Ekran Kaydı (Ders 2) ─────────────────────────────────────
-
-    def start_recording(self, serial: str, duration: int = 10, save_dir: str = None) -> dict:
-        """Cihazda ekran kaydı başlat, bilgisayara çek."""
-        save_dir = Path(save_dir or cfg.LOGS_DIR)
-        save_dir.mkdir(parents=True, exist_ok=True)
-
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        remote_path = f"/sdcard/phonefarm_rec_{ts}.mp4"
-        local_filename = f"{serial}_rec_{ts}.mp4"
-        local_path = save_dir / local_filename
-
-        # Screenrecord'u arkaplanda başlat (duration saniye sonra biter)
-        self._run("shell", f"screenrecord --time-limit {duration} {remote_path}",
-                   device=serial, timeout=duration + 10)
-        time.sleep(0.5)
-        # Bilgisayara çek
-        self._run("pull", remote_path, str(local_path), device=serial, timeout=30)
-        self._run("shell", "rm", remote_path, device=serial)
-
-        return {
-            "success": local_path.exists(),
-            "path": str(local_path),
-            "filename": local_filename,
-            "duration": duration
-        }
-
-    # ─── Shell Komutları (Ders 3) ──────────────────────────────────
-
-    def shell(self, command: str, serial: str = None, timeout: int = None) -> dict:
-        """Telefonda shell komutu çalıştır."""
-        out, rc = self._run("shell", command, device=serial, timeout=timeout)
-        return {"success": rc == 0, "output": out}
-
-    def shell_multi(self, command: str, serials: list[str]) -> dict[str, dict]:
-        """Birden fazla cihazda aynı shell komutunu çalıştır."""
-        return {s: self.shell(command, s) for s in serials}
-
-    # ─── Uygulama Kontrolü (Ders 4, 5) ────────────────────────────
-
-    def start_app(self, package: str, activity: str = None, serial: str = None) -> dict:
-        """Uygulama başlat."""
-        if activity:
-            cmd = f"am start -n {package}/{activity}"
-        else:
-            # monkey ile başlat
-            cmd = f"monkey -p {package} -c android.intent.category.LAUNCHER 1"
-        return self.shell(cmd, serial)
-
-    def stop_app(self, package: str, serial: str = None) -> dict:
-        """Uygulamayı durdur."""
-        return self.shell(f"am force-stop {package}", serial)
-
-    def start_app_multi(self, package: str, serials: list[str]) -> dict[str, dict]:
-        """Çoklu cihazda uygulama başlat."""
-        return {s: self.start_app(package, serial=s) for s in serials}
-
-    def open_youtube(self, serial: str = None) -> dict:
-        """YouTube aç."""
-        return self.start_app("com.google.android.youtube", serial=serial)
-
-    def open_instagram(self, serial: str = None) -> dict:
-        """Instagram aç."""
-        return self.start_app("com.instagram.android", serial=serial)
-
-    def open_whatsapp(self, serial: str = None) -> dict:
-        """WhatsApp aç."""
-        return self.start_app("com.whatsapp", serial=serial)
-
-    def open_url(self, url: str, serial: str = None) -> dict:
-        """URL'yi tarayıcıda aç."""
-        return self.shell(f'am start -a android.intent.action.VIEW -d "{url}"', serial)
-
-    # ─── Sistem Komutları ─────────────────────────────────────────
-
-    def reboot(self, serial: str = None) -> dict:
-        """Cihazı yeniden başlat."""
-        out, rc = self._run("reboot", device=serial)
-        return {"success": rc == 0, "output": out}
-
-    def reboot_multi(self, serials: list[str]) -> dict[str, dict]:
-        """Çoklu cihaz yeniden başlat."""
-        return {s: self.reboot(s) for s in serials}
-
-    def reboot_bootloader(self, serial: str = None) -> dict:
-        """Bootloader'a yeniden başlat."""
-        out, rc = self._run("reboot-bootloader", device=serial)
-        return {"success": rc == 0, "output": out}
-
-    # ─── Girdi Simülasyonu ────────────────────────────────────────
-
-    def tap(self, x: int, y: int, serial: str = None) -> dict:
-        """Ekrana tıkla."""
-        return self.shell(f"input tap {x} {y}", serial)
-
-    def swipe(self, x1: int, y1: int, x2: int, y2: int,
-              duration: int = 300, serial: str = None) -> dict:
-        """Kaydır."""
-        return self.shell(f"input swipe {x1} {y1} {x2} {y2} {duration}", serial)
-
-    def type_text(self, text: str, serial: str = None) -> dict:
-        """Metin yaz."""
-        # Turkish chars need escaping
-        escaped = text.replace(" ", "%s").replace("'", "\\'")
-        return self.shell(f"input text '{escaped}'", serial)
-
-    def press_key(self, keycode: int, serial: str = None) -> dict:
-        """Tuşa bas."""
-        return self.shell(f"input keyevent {keycode}", serial)
-
-    # Yaygın keycode'lar
-    KEY_HOME = 3
-    KEY_BACK = 4
-    KEY_ENTER = 66
-    KEY_DEL = 67
-    KEY_POWER = 26
-    KEY_VOLUME_UP = 24
-    KEY_VOLUME_DOWN = 25
-
-    def press_home(self, serial: str = None) -> dict:
-        return self.press_key(self.KEY_HOME, serial)
-
-    def press_back(self, serial: str = None) -> dict:
-        return self.press_key(self.KEY_BACK, serial)
-
-    # ─── Ağ Bilgisi ────────────────────────────────────────────────
-
-    def get_ip(self, serial: str = None) -> str:
-        """Cihazın IP adresini al."""
-        out, _ = self._run("shell", "ip", "-4", "addr", "show", "wlan0",
-                            device=serial)
-        for line in out.split("\n"):
-            if "inet " in line:
-                return line.strip().split()[1].split("/")[0]
-        return "unknown"
-
-    # ─── Proxy Yönetimi ─────────────────────────────────────────
-
-    def set_proxy(self, ip: str, port: int, serial: str = None) -> dict:
-        """Cihazda global HTTP proxy ayarla."""
-        if not ip or not port:
-            return {"success": False, "error": "IP ve port gerekli"}
-        self._run("shell", "settings", "put", "global", "http_proxy",
-                  f"{ip}:{port}", device=serial)
-        return {"success": True, "proxy": f"{ip}:{port}"}
-
-    def clear_proxy(self, serial: str = None) -> dict:
-        """Cihazda proxy'yi kaldır."""
-        self._run("shell", "settings", "put", "global", "http_proxy",
-                  ":0", device=serial)
-        return {"success": True}
-
-    def get_proxy(self, serial: str = None) -> dict:
-        """Cihazdaki aktif proxy'yi oku."""
-        out, _ = self._run("shell", "settings", "get", "global",
-                           "http_proxy", device=serial)
-        proxy = out.strip()
-        return {"success": True, "proxy": proxy if proxy and proxy != "null" else ""}
-
-    # ─── scrcpy (Ders 1) ──────────────────────────────────────────
-
-    def start_scrcpy(self, serial: str = None, **options) -> dict:
-        """scrcpy ile telefon ekranını bilgisayara yansıt."""
-        cmd = [cfg.SCRCPY_PATH]
-        if serial:
-            cmd += ["-s", serial]
-        # Opsiyonlar
-        if options.get("no_audio"):
-            cmd.append("--no-audio")
-        if options.get("max_size"):
-            cmd.append(f"--max-size={options['max_size']}")
-        if options.get("bit_rate"):
-            cmd.append(f"--bit-rate={options['bit_rate']}")
-
-        # scrcpy ayrı pencerede açılır, bu yüzden background'da başlat
-        try:
-            subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL)
-            return {"success": True, "message": f"scrcpy başlatıldı: {serial or 'ilk cihaz'}"}
-        except FileNotFoundError:
-            return {"success": False, "error": f"scrcpy bulunamadı: {cfg.SCRCPY_PATH}"}
-
-    # ─── Bağlantı Yönetimi ────────────────────────────────────────
-
-    def connect_tcpip(self, ip: str, port: int = 5555) -> dict:
-        """TCP/IP üzerinden bağlan."""
-        out, rc = self._run("connect", f"{ip}:{port}")
-        return {"success": rc == 0, "output": out}
-
-    def disconnect(self, serial: str = None) -> dict:
-        """Bağlantıyı kes."""
-        if serial:
-            out, rc = self._run("disconnect", serial)
-        else:
-            out, rc = self._run("disconnect")
-        return {"success": rc == 0, "output": out}
-
-    # ─── MD5 / Hızlı Kimlik ────────────────────────────────────────
+            raise AdbError("The phone took too long to answer.") from None
+        except OSError as e:
+            raise AdbError(f"ADB could not be started: {e}") from None
+
+    def run(self, *args: str, serial: str | None = None, timeout: float | None = None) -> str:
+        """Run adb and return its text output. Raises AdbError if it fails."""
+        r = self._exec(list(args), serial, timeout or cfg.ADB_TIMEOUT)
+        out = r.stdout.decode("utf-8", "replace").strip()
+        if r.returncode != 0:
+            err = r.stderr.decode("utf-8", "replace").strip()
+            raise AdbError(self._explain(err or out))
+        return out
+
+    def shell(self, command: str, serial: str, timeout: float | None = None) -> str:
+        return self.run("shell", command, serial=serial, timeout=timeout)
 
     @staticmethod
-    def device_id(serial: str) -> str:
-        """Seri numarasından kısa ID üret."""
-        return hashlib.md5(serial.encode()).hexdigest()[:8]
+    def _explain(raw: str) -> str:
+        text = raw.lower()
+        if "unauthorized" in text:
+            return "Unlock the phone and tap Allow on the USB debugging message."
+        if "not found" in text and "device" in text or "device offline" in text or "no devices" in text:
+            return "The phone is not connected."
+        if "install_failed_update_incompatible" in text:
+            return "A version signed by someone else is already installed. Uninstall it first."
+        if "install_failed_version_downgrade" in text:
+            return "A newer version is already installed. Uninstall it first."
+        if "install_failed_insufficient_storage" in text:
+            return "The phone does not have enough free storage."
+        if "install_failed_no_matching_abis" in text:
+            return "This APK was not built for this phone's processor."
+        if "install_failed_user_restricted" in text:
+            return "The phone blocked the install. Turn on Install via USB in Developer options."
+        if "inject_events" in text:
+            return ("The phone blocked remote taps. In Developer options, turn on "
+                    "USB debugging (Security settings), then reconnect.")
+        lines = [line for line in raw.splitlines() if line.strip()]
+        return lines[-1][:300] if lines else "The command failed without an explanation."
+
+    # ─── Connections ──────────────────────────────────────────
+
+    def list_devices(self) -> list[dict]:
+        """Everything adb can see, including phones still waiting for permission."""
+        devices = []
+        for line in self.run("devices", "-l").splitlines():
+            m = re.match(r"^(\S+)\s+(device|unauthorized|offline|authorizing|connecting|recovery|"
+                         r"sideload|bootloader|no permissions)\b(.*)$", line)
+            if not m:
+                continue
+            model = re.search(r"model:(\S+)", m[3])
+            devices.append({"serial": m[1], "state": m[2],
+                            "model": model[1].replace("_", " ") if model else ""})
+        return devices
+
+    def connect(self, address: str) -> str:
+        """Connect over Wi-Fi. adb can exit 0 on failure, so the text is checked too."""
+        address = self._address(address)
+        full = address if ":" in address else f"{address}:5555"
+        if any(d["serial"] == full and d["state"] != "device" for d in self.list_devices()):
+            self.disconnect(full)   # adb would say "already connected"; starting over shows the prompt again
+        out = self.run("connect", address, timeout=20)
+        if "failed to authenticate" in out:
+            raise AdbError("Phone found. Unlock it, tick Always allow, tap Allow, then press Connect again.")
+        if not re.search(r"^(already )?connected to", out, re.M):
+            raise AdbError(f"Could not reach {address}. Check that the phone is on the same Wi-Fi, that "
+                           "Wireless debugging is on, and that the port is the one shown now.")
+        return address
+
+    def pair(self, address: str, code: str) -> None:
+        address = self._address(address)
+        if ":" not in address:
+            raise AdbError("Include the port shown next to the pairing code, such as 192.168.1.20:37123.")
+        if not re.fullmatch(r"\d{6}", code):
+            raise AdbError("The pairing code is the 6 digits shown on the phone.")
+        try:
+            out = self.run("pair", address, code, timeout=25)
+        except AdbError:
+            out = ""
+        if "Successfully paired" not in out:
+            raise AdbError("Pairing failed. Keep the pairing window open on the phone and check the address and code.")
+
+    def disconnect(self, serial: str) -> None:
+        self.run("disconnect", serial)
+
+    def switch_to_wifi(self, serial: str) -> str:
+        """Turn a USB phone into a Wi-Fi phone so the cable can be removed."""
+        ip = self.wifi_ip(serial)
+        if not ip:
+            raise AdbError("This phone is not on Wi-Fi. Connect it to the same network as this computer.")
+        self.run("tcpip", "5555", serial=serial)
+        for attempt in range(5):
+            time.sleep(1.5)
+            try:
+                return self.connect(f"{ip}:5555")
+            except AdbError:
+                if attempt == 4:
+                    raise
+        raise AdbError("Could not switch to Wi-Fi.")
+
+    def wifi_ip(self, serial: str) -> str | None:
+        m = re.search(r"inet (\d+\.\d+\.\d+\.\d+)", self.shell("ip -4 addr show wlan0 2>/dev/null; true", serial))
+        return m[1] if m else None
+
+    def discover(self) -> list[dict]:
+        """Phones announcing Wireless debugging on this network."""
+        found = []
+        for line in self.run("mdns", "services").splitlines():
+            m = re.match(r"^(\S+)\s+_adb-tls-(connect|pairing)\._tcp\.?\s+(\S+:\d+)", line)
+            if m:
+                found.append({"name": m[1], "kind": m[2], "address": m[3]})
+        return found
+
+    @staticmethod
+    def _address(address: str) -> str:
+        address = address.strip()
+        if not ADDRESS_RE.match(address):
+            raise AdbError("Enter the address shown on the phone, such as 192.168.1.20:41235.")
+        return address
+
+    # ─── Phone details ────────────────────────────────────────
+
+    def details(self, serial: str) -> dict:
+        """Read everything the dashboard shows in one round trip."""
+        out = self.shell(
+            "for p in ro.serialno ro.product.model ro.product.manufacturer ro.build.version.release; "
+            "do echo \"$p=$(getprop $p)\"; done; dumpsys battery; wm size; df -k /data | tail -n 1", serial)
+
+        def find(pattern: str) -> str | None:
+            hits = re.findall(pattern, out, re.M)
+            return hits[-1].strip() if hits else None
+
+        size = re.search(r"Override size: (\d+)x(\d+)", out) or re.search(r"Physical size: (\d+)x(\d+)", out)
+        level, temp, charging = find(r"^\s*level: (\d+)"), find(r"^\s*temperature: (-?\d+)"), find(r"^\s*status: (\d+)")
+        disk = re.search(r"(\d+)\s+(\d+)\s+(\d+)\s+\d+%", out)
+        return {
+            "hardware_id": find(r"^ro\.serialno=(.*)$") or "",
+            "model": find(r"^ro\.product\.model=(.*)$") or "Android phone",
+            "maker": find(r"^ro\.product\.manufacturer=(.*)$") or "",
+            "android": find(r"^ro\.build\.version\.release=(.*)$") or "",
+            "battery": int(level) if level else None,
+            "charging": charging in ("2", "5"),
+            "temperature": int(temp) / 10 if temp else None,
+            "width": int(size[1]) if size else None,
+            "height": int(size[2]) if size else None,
+            "free_gb": round(int(disk[3]) / 1024 ** 2, 1) if disk else None,
+        }
+
+    # ─── Screen and input ─────────────────────────────────────
+
+    def screen_png(self, serial: str) -> bytes:
+        r = self._exec(["exec-out", "screencap", "-p"], serial, cfg.ADB_TIMEOUT)
+        start = r.stdout.find(b"\x89PNG")   # some phones print a warning first
+        if r.returncode != 0 or start < 0:
+            raise AdbError(self._explain(r.stderr.decode("utf-8", "replace") or "The screen could not be captured."))
+        return r.stdout[start:]
+
+    def tap(self, serial: str, x: int, y: int) -> None:
+        self.shell(f"input tap {int(x)} {int(y)}", serial)
+
+    def swipe(self, serial: str, x1: int, y1: int, x2: int, y2: int, ms: int = 300) -> None:
+        self.shell(f"input swipe {int(x1)} {int(y1)} {int(x2)} {int(y2)} {int(ms)}", serial)
+
+    def type_text(self, serial: str, text: str) -> None:
+        if not text.isascii() or not text.isprintable():
+            raise AdbError("Android only accepts plain English letters, numbers and symbols typed from a computer.")
+        if text:
+            self.shell("input text " + shlex.quote(text.replace(" ", "%s")), serial)
+
+    def key(self, serial: str, name: str) -> None:
+        if name not in KEYCODES:
+            raise AdbError(f"Unknown button: {name}")
+        self.shell(f"input keyevent {KEYCODES[name]}", serial)
+
+    def wake(self, serial: str) -> None:
+        """Turn the screen on and get past a swipe-only lock screen."""
+        self.shell("input keyevent 224; wm dismiss-keyguard; true", serial)
+        for _ in range(4):
+            time.sleep(0.5)
+            state = self.shell("dumpsys window | grep -E 'isKeyguardShowing|mDreamingLockscreen'; true", serial)
+            if not re.search(r"(isKeyguardShowing|mDreamingLockscreen)=true", state):
+                return
+        raise AdbError("The phone is locked with a PIN or pattern. Unlock it, then try again.")
+
+    # ─── Apps ─────────────────────────────────────────────────
+
+    def apps(self, serial: str) -> list[str]:
+        out = self.shell("pm list packages -3", serial)
+        return sorted(line[8:].strip() for line in out.splitlines() if line.startswith("package:"))
+
+    def open_app(self, serial: str, package: str) -> None:
+        package = self._package(package)
+        out = self.shell("cmd package resolve-activity --brief -a android.intent.action.MAIN "
+                         f"-c android.intent.category.LAUNCHER {package}; true", serial)
+        target = out.splitlines()[-1].strip() if out else ""
+        if not target.startswith(package + "/"):
+            raise AdbError(f"{package} is not installed on this phone, or cannot be opened.")
+        self._start(f"am start -n {shlex.quote(target)}", serial)
+
+    def close_app(self, serial: str, package: str) -> None:
+        self.shell(f"am force-stop {self._package(package)}", serial)
+
+    def open_url(self, serial: str, url: str) -> None:
+        if not re.match(r"^https?://\S+$", url):
+            raise AdbError("Web addresses must start with http:// or https://")
+        self._start(f"am start -a android.intent.action.VIEW -d {shlex.quote(url)}", serial)
+
+    def open_in_app(self, serial: str, url: str, app: str, packages: list[str]) -> None:
+        """Open a link in one app, without Android asking which app to use."""
+        installed = self.shell("pm list packages --user 0", serial).split()
+        package = next((p for p in packages if f"package:{p}" in installed), None)
+        if not package:
+            raise AdbError(f"{app} is not installed on this phone.")
+        self._start(f"am start -a android.intent.action.VIEW -d {shlex.quote(url)} -p {package}", serial)
+
+    def front_app(self, serial: str) -> str:
+        """The ID of the app on screen, or an empty string if Android does not say."""
+        out = self.shell("dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity'; true", serial)
+        match = re.search(r"ResumedActivity[:=] ?ActivityRecord\{\S+ u\d+ ([\w.]+)/", out)
+        return match[1] if match else ""
+
+    def _start(self, command: str, serial: str) -> None:
+        out = self.shell(command + " 2>&1", serial)   # am can report errors with exit code 0
+        if re.search(r"^Error", out, re.M):
+            raise AdbError(self._explain(out))
+
+    def install(self, serial: str, apk: Path) -> None:
+        self.run("install", "-r", str(apk), serial=serial, timeout=300)
+
+    def uninstall(self, serial: str, package: str) -> None:
+        self.run("uninstall", self._package(package), serial=serial, timeout=60)
+
+    def reboot(self, serial: str) -> None:
+        self.run("reboot", serial=serial)
+
+    @staticmethod
+    def _package(package: str) -> str:
+        if not PACKAGE_RE.match(package):
+            raise AdbError("App IDs look like com.example.app")
+        return package
